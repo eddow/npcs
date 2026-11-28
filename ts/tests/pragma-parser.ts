@@ -12,6 +12,8 @@
 export interface ParsedStep {
 	/** @output strings in order */
 	outputs: string[]
+	/** Expected plan lifecycle events in order */
+	planEvents: string[]
 	/** Expected result type */
 	resultType: 'yield' | 'return' | 'error'
 	/** Expected result value (undefined = any value accepted) */
@@ -179,6 +181,7 @@ const DIRECTIVE_PATTERNS: Record<string, RegExp> = {
 	return: /^@return(?:\s+(.+))?\s*$/,
 	error: /^@error(?:\s+(.+))?\s*$/,
 	timeout: /^@timeout\s+(\d+)\s*$/,
+	plan: /^@plan\s+"((?:[^"\\]|\\.)*)"\s*$/,
 }
 
 function parseDirectiveLine(line: string, step: ParsedStep, test: ParsedTest): void {
@@ -218,6 +221,9 @@ function parseDirectiveLine(line: string, step: ParsedStep, test: ParsedTest): v
 				break
 			case 'timeout':
 				step.timeoutMs = parseInt(m[1], 10)
+				break
+			case 'plan':
+				step.planEvents.push(unescapeString(m[1]))
 				break
 		}
 		return
@@ -261,6 +267,7 @@ export function parsePragmas(block: string): ParsedTest {
 	// Create initial step
 	let currentStep: ParsedStep = {
 		outputs: [],
+		planEvents: [],
 		resultType: 'return', // default, will be overridden
 		resultValue: undefined,
 		resultValueSpecified: false,
@@ -282,6 +289,7 @@ export function parsePragmas(block: string): ParsedTest {
 			// Inherit global globals into step globals
 			currentStep = {
 				outputs: [],
+				planEvents: [],
 				resultType: 'return',
 				resultValue: undefined,
 				resultValueSpecified: false,

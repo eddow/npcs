@@ -13,7 +13,7 @@ import { parse, stringify } from 'flatted'
 import { ScriptExecutor } from '../src/executor.js'
 import type { ExecutionContext, ExecutionState, FunctionResult } from '../src/helpers.js'
 import { ExecutionError, reviveState, serializeState } from '../src/helpers.js'
-import type { ParsedStep, ParsedTest } from './pragma-parser.js'
+import type { ParsedStep } from './pragma-parser.js'
 import { extractScriptBody, parseTestFile } from './pragma-parser.js'
 
 // ── State serialization (reuses existing flatted pipeline) ──────────
@@ -35,8 +35,10 @@ function parseState(serialized: string): ExecutionState {
 function createTestContext(globals: Record<string, any>): {
 	context: ExecutionContext
 	output: string[]
+	planEvents: string[]
 } {
 	const output: string[] = []
+	const planEvents: string[] = []
 	const context: ExecutionContext = {
 		...globals,
 
@@ -61,18 +63,21 @@ function createTestContext(globals: Record<string, any>): {
 		},
 
 		plan: {
-			conclude: (plan: string) => {
-				output.push(`${plan} concluded`)
+			begin: (plan: any) => {
+				planEvents.push(`begin(${plan})`)
 			},
-			cancel: (plan: string) => {
-				output.push(`${plan} cancelled`)
+			conclude: (plan: any) => {
+				planEvents.push(`conclude(${plan})`)
 			},
-			finally: (plan: string) => {
-				output.push(`${plan} finalized`)
+			cancel: (plan: any, reason?: any) => {
+				planEvents.push(`cancel(${plan}, ${reason ?? ''})`)
+			},
+			finally: (plan: any) => {
+				planEvents.push(`finally(${plan})`)
 			},
 		},
 	}
-	return { context, output }
+	return { context, output, planEvents }
 }
 
 // ── Deep equality ───────────────────────────────────────────────────
@@ -113,6 +118,7 @@ function deepEqual(a: any, b: any): boolean {
 interface StepResult {
 	success: boolean
 	output: string[]
+	planEvents: string[]
 	error?: { message: string; stack?: string }
 	executionTimeMs: number
 	result?: FunctionResult
@@ -124,9 +130,6 @@ interface StepResult {
  */
 function executeStep(source: string, context: ExecutionContext, stateStr?: string): StepResult {
 	const startTime = performance.now()
-	const output = (context.print as any)?.outputArray
-	// Reset output capture — we use the context's print which pushes to our output array
-	// but we need to intercept. Instead, we create a fresh output array each step.
 
 	try {
 		const parsedState: ExecutionState | undefined = stateStr ? parseState(stateStr) : undefined
@@ -141,6 +144,7 @@ function executeStep(source: string, context: ExecutionContext, stateStr?: strin
 		return {
 			success: true,
 			output: [], // filled by harness
+			planEvents: [], // filled by harness
 			executionTimeMs,
 			result,
 			state: result.type === 'yield' ? stringifyState(executor.state) : undefined,
@@ -150,6 +154,7 @@ function executeStep(source: string, context: ExecutionContext, stateStr?: strin
 		return {
 			success: false,
 			output: [], // filled by harness
+			planEvents: [], // filled by harness
 			error: {
 				message: error.message || String(error),
 				stack: error.stack,
@@ -200,6 +205,23 @@ function assertStep(actual: StepResult, expected: ParsedStep, stepIndex: number)
 		failures.push(
 			`${prefix}: unexpected extra output (${extra.length} lines):\n  ${extra.map((s) => `"${s}"`).join('\n  ')}`,
 		)
+	}
+
+	// Check plan events
+	if (actual.planEvents.length !== expected.planEvents.length) {
+		failures.push(
+			`${prefix}: plan event count mismatch: expected ${expected.planEvents.length} events, got ${actual.planEvents.length}: ${JSON.stringify(actual.planEvents)}`,
+		)
+	} else {
+		for (let i = 0; i < expected.planEvents.length; i++) {
+			const expectedEvent = expected.planEvents[i]
+			const actualEvent = actual.planEvents[i]
+			if (actualEvent !== expectedEvent) {
+				failures.push(
+					`${prefix}: @plan[${i}] mismatch:\n  expected: "${expectedEvent}"\n  actual:   "${actualEvent}"`,
+				)
+			}
+		}
 	}
 
 	// Check result type
@@ -256,6 +278,7 @@ export interface TestFileResult {
 		passed: boolean
 		failures: string[]
 		output: string[]
+		planEvents: string[]
 		executionTimeMs: number
 	}>
 	totalTimeMs: number
@@ -296,11 +319,12 @@ export function runTestFile(filePath: string): TestFileResult {
 		const expected = parsed.steps[i]
 
 		// Create fresh context with step globals
-		const { context, output } = createTestContext(expected.globals)
+		const { context, output, planEvents } = createTestContext(expected.globals)
 
 		// Execute
 		const actual = executeStep(scriptBody, context, stateStr)
 		actual.output = output // attach captured output
+		actual.planEvents = planEvents // attach captured plan events
 
 		// Assert
 		const assertion = assertStep(actual, expected, i)
@@ -310,6 +334,7 @@ export function runTestFile(filePath: string): TestFileResult {
 			passed: assertion.passed,
 			failures: assertion.failures,
 			output: actual.output,
+			planEvents: actual.planEvents,
 			executionTimeMs: actual.executionTimeMs,
 		})
 

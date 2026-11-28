@@ -77,7 +77,7 @@ print "after"
 		expect(output).toEqual(['after'])
 		expect(events[0]).toEqual({ plan: 'begin:goToWork' })
 		expect(events[1].plan).toBe('cancel:goToWork')
-		expect(events[1].metadata.reason).toMatchObject({
+		expect(events[1].metadata).toMatchObject({
 			type: 'checking_failed',
 			phase: 'resume',
 			checkIndex: 0,

@@ -134,16 +134,22 @@ export class ScriptExecutor {
 			}
 			scope = scope.parent
 		}
-		let propertyDescriptor: PropertyDescriptor | undefined
 		if (name in this.context) {
 			let browser = this.context as any
+			let propertyDescriptor: PropertyDescriptor | undefined
 			while (!propertyDescriptor && browser && browser !== Object.prototype) {
 				propertyDescriptor = Object.getOwnPropertyDescriptor(browser, name)
 				browser = Object.getPrototypeOf(browser)
 			}
-			if (!propertyDescriptor?.set || !Reflect.set(this.context, name, value, this.context))
-				throw new ExecutionError(this, statement, `Cannot set variable ${name}`)
-		} else this.stack[0].scope.variables[name] = value
+			// Write through a host-provided setter when present; otherwise the
+			// assignment shadows the global with a local variable.
+			if (propertyDescriptor?.set) {
+				if (!Reflect.set(this.context, name, value, this.context))
+					throw new ExecutionError(this, statement, `Cannot set variable ${name}`)
+				return
+			}
+		}
+		this.stack[0].scope.variables[name] = value
 	}
 
 	// Main execution entry point
@@ -169,7 +175,7 @@ export class ScriptExecutor {
 								if (this.stack.length < savedState.stackDepth) {
 									// We're exiting a function that contained this plan, cancel it
 									const cancelledPlan = this.planScopes.splice(i, 1)[0]
-									this.finishPlan('cancel', cancelledPlan.planValue)
+									this.finishPlan('cancel', cancelledPlan.planValue, 'return')
 								}
 							}
 
@@ -771,7 +777,7 @@ export class ScriptExecutor {
 		// Cancel any plans that are active (they will be interrupted by the continue)
 		for (let i = this.planScopes.length - 1; i >= 0; i--) {
 			const cancelledPlan = this.planScopes.splice(i, 1)[0]
-			this.finishPlan('cancel', cancelledPlan.planValue)
+			this.finishPlan('cancel', cancelledPlan.planValue, 'continue')
 		}
 
 		// Clear expression cache to prevent stale values in the next iteration
@@ -796,7 +802,7 @@ export class ScriptExecutor {
 		// Cancel any plans that are active (they will be interrupted by the break)
 		for (let i = this.planScopes.length - 1; i >= 0; i--) {
 			const cancelledPlan = this.planScopes.splice(i, 1)[0]
-			this.finishPlan('cancel', cancelledPlan.planValue)
+			this.finishPlan('cancel', cancelledPlan.planValue, 'break')
 		}
 
 		this.stack[0].ip.indexes.splice(this.stack[0].loopScopes.shift()!.ipDepth)
@@ -1032,7 +1038,7 @@ export class ScriptExecutor {
 	 * @param plan - The plan to cancel, or undefined to cancel all plans
 	 * @returns the new execution state if plans were cancelled, or undefined if script is completely cancelled
 	 */
-	cancel(plan?: any, reason?: PlanInterruptionReason): ExecutionState | undefined {
+	cancel(plan?: any, reason?: PlanInterruptionReason | string): ExecutionState | undefined {
 		// Find the specific plan in the stack
 		const planIndex = this.planScopes.findIndex((p) => p.planValue === plan)
 		if (planIndex === -1) {
@@ -1075,12 +1081,11 @@ export class ScriptExecutor {
 	private finishPlan(
 		endType: 'conclude' | 'cancel',
 		planValue: any,
-		reason?: PlanInterruptionReason,
+		reason?: PlanInterruptionReason | string,
 	): void {
-		const metadata = reason ? { reason } : undefined
 		const endCall = (endType: 'conclude' | 'cancel' | 'finally', planValue: any): void => {
 			if (typeof this.context.plan?.[endType] === 'function')
-				this.context.plan[endType].call(this.context, planValue, metadata)
+				this.context.plan[endType].call(this.context, planValue, reason)
 		}
 		endCall(endType, planValue)
 		endCall('finally', planValue)
